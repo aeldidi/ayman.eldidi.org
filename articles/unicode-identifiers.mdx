@@ -1,6 +1,7 @@
 ---
 title: "Unicode Identifiers in 2.5 KiB"
 date: 2026-01-20
+updated: 2026-09-07
 slug: "unicode-identifiers"
 summary: "An exploration of compressing Unicode identifier rules to 2.5 KiB and the performance tradeoffs required to get there."
 ---
@@ -93,7 +94,7 @@ each new unicode version.
 What that means is that the problem of "determining if a string is a valid
 codepoint" reduces down to efficiently mapping each codepoint (which are 21-bit
 integers) to two bits of state, one for each relevant property. With
-1,114,112 total codepoints, it would take $\approx$ 8.5 MiB to store an array
+1,114,112 total codepoints, it would take $\approx$ 1.06 MiB to store an array
 of 1 byte state values indexed by each codepoint, which would lead to
 ridiculous binary sizes if every text processing function had similarly sized
 tables. Luckily, a lot of Unicode consists of non-printable or non-character
@@ -197,7 +198,7 @@ The table then just lays these values out sequentially:
     }
 ```
 
-This takes up 34,816 bytes, which could be sufficient to a use case which
+This takes up 278,528 bytes, which could be sufficient to a use case which
 didn't need to optimize for size. This is why it's always good to have a
 baseline measurement. I've set up the benchmarks to test various input sizes,
 and various percentages of ASCII input, so we can see how it performs when
@@ -231,8 +232,8 @@ data structure should make storing and retrieving that kind of data easy. To
 make the structure of the data obvious, I generated a visualization of the
 entire Unicode range as dense grid of pixels, representing each codepoint in
 order. Pixels are colored yellow if they have the `XID_Continue` property, and
-blue if they have the `XID_Start` property (also blue if they have both since
-`XID_Continue` is a subset of `XID_Start`).
+blue if they have the `XID_Start` property (also blue if they have both, since
+`XID_Start` is a subset of `XID_Continue`).
 
 import XidVisualizationUrl from '../src/assets/unicode-identifiers/xid-visualization.svg?url'
 import XidVisualization from '../src/assets/unicode-identifiers/xid-visualization.svg'
@@ -261,11 +262,12 @@ My first instinct was to [run length encode](rle) the data stored in the table,
 since there are so many consecutive codepoints with the same value (represented
 as long horizontal lines of the same color in the visualization). Run length
 encoding is a technique which represents the data as pairs of "run length" and
-"value", where the "value" is repeated "run length" times in the source.
+"value", where the "value" is repeated "run length" times in the source. The
+difference here is that my implementation stores run starts instead of lengths.
 
 import rleImg from '../src/assets/unicode-identifiers/RLE.png'
 export const rleDiagram = figures.register("rleDiagram");
-export const rleAlt = "An example of the result of applying run-length encoding to a buffer containing the data 2,2,2,3,3,3. The result is 3,2,4,3."
+export const rleAlt = "An example of the result of applying run-length encoding to a buffer containing the data 2,2,2,3,3,3. The result is 3,2,3,3."
 
 <CustomFigure
   id="rleDiagram"
@@ -309,7 +311,7 @@ fn block_index(block: usize) -> usize {
 ```
 
 After some measuring I found using an 11 bit index gave the best balance
-between size and performance. The resulting static table size was 5676 bytes, a
+between size and performance. The resulting static table size was 7,175 bytes, a
 significant reduction. The only question is: how much slower is the decoder?
 
 export const rleBenchmarkChart = figures.register("rleBenchmarkChart");
@@ -355,7 +357,10 @@ By splitting the input range into blocks and only run-length encoding within
 those blocks, our implementation can still use the trie structure for lookups
 without adding a significant amount of space. The trie would store these blocks
 at the leaf nodes, and only store the low bits by making the run-length
-encoding values relative to the block's starting codepoint value.
+encoding values relative to the block's starting codepoint value. For a
+non-ASCII codepoint below U+100000, lookup splits its bits into `[top: 6 |
+bottom: 4 | offset: 10]`: `top` selects a level-2 table, `bottom` selects a
+leaf block, and `offset` selects a run within that 1024-codepoint leaf.
 
 import trieImg from '../src/assets/unicode-identifiers/Trie.png'
 export const trieDiagram = figures.register("trieDiagram");
@@ -380,8 +385,8 @@ only stores offsets relative to the beginning value and most of the input range
 is empty, there will be many identical blocks at the second and bottom level of
 the trie, which we can avoid storing. We would just make each codepoint mapping
 to an identical block point to one instance of that run-length encoded pattern
-of data. This allows the implementation to avoid storing any indexing
-structures for long stretches of identical data.
+of data. This allows the implementation to avoid storing duplicate leaf and
+level-2 table data for long stretches of identical data.
 
 Of course nothing comes for free, and there are a couple of costs when
 switching to this design.
@@ -539,10 +544,10 @@ free" as it's processed, rather than doing it after the fact:
     leaf_offsets.push(leaf_runs.len() as u16); // sentinel for computing leaf lengths
 ```
 
-The sentinel at the end is meant to help the decoder, since it allows it to
-avoid doing bounds checks. All in all, this implementation uses 6603 bytes,
-which is slightly worse than the run-length encoded version, but if all went
-well, should perform much better:
+The sentinel at the end is meant to help the decoder, since it lets it recover
+the last leaf's length without a separate lengths table. All in all, this
+implementation uses 6,630 bytes, which is smaller than the 7,175-byte indexed
+run-length version, but if all went well, should perform much better:
 
 export const trieBenchmarkChart = figures.register("trieBenchmarkChart");
 
@@ -553,7 +558,7 @@ export const trieBenchmarkChart = figures.register("trieBenchmarkChart");
             "implementation against the previous ones. The graph shows it " +
             "being slower by around 5x when the input is comprised of " +
             "mostly multi-byte characters, but outperforming them when " +
-            "input is predominantly ASCII."}>
+            "input is short and predominantly ASCII."}>
     <UnicodeBenchmarkChart
         client:load
         showDeltaToggle={false}
@@ -626,8 +631,8 @@ import LEB128DiagramImg from '../src/assets/unicode-identifiers/LEB128.png'
   </div>
 </CustomFigure>
 
-This means that smaller integers will use fewer bits total, and larger integers
-will use at most 4 bytes (1 more than we previously did). If most integers in
+This means that smaller integers will use fewer bytes total, and larger integers
+will use at most 3 bytes (the same as we previously did). If most integers in
 the data set are small, this will be a net positive. In our case, most values
 are contained in a couple of high-density areas, and thus most runs should be
 small enough that this saves space. To demonstrate, notice how while a number
@@ -863,7 +868,7 @@ import BitPackedExampleImg from '../src/assets/unicode-identifiers/BitPacked.png
 
 ### Results
 
-After all this hard work, the static table now only takes up **2487 bytes**,
+After all this hard work, the static table now only takes up **2,534 bytes**,
 which is less than half of the size of the flagship implementation, and the
 namesake of the article. The various size optimizations work really well
 together to exploit the shape of the data and ensure that there is essentially
@@ -919,6 +924,7 @@ similarly commits a pre-generated file which is run using `go generate`, like
 so:
 
 ```
+cd go
 go generate ./...
 ```
 

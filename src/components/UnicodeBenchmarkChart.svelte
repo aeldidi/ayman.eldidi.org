@@ -286,9 +286,7 @@
       const rowStartX = padding.left + (innerW - rowWidth) / 2;
       const x = rowStartX + col * LEGEND_ITEM_WIDTH;
       const y =
-        BASE_PADDING.top +
-        row * LEGEND_ROW_HEIGHT +
-        LEGEND_ROW_HEIGHT / 2;
+        BASE_PADDING.top + row * LEGEND_ROW_HEIGHT + LEGEND_ROW_HEIGHT / 2;
       return { impl, x, y };
     });
 
@@ -522,7 +520,7 @@
             text-anchor="middle"
             font-weight="600"
           >
-            Input size (bytes)
+            Input length (codepoints)
           </text>
           <text
             x={12}
