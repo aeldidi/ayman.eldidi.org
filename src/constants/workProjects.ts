@@ -47,7 +47,7 @@ export type WorkProject = {
 export const WORK_PROJECTS: WorkProject[] = [
   {
     title: "Riva",
-    roles: ["Senior Backend Developer"],
+    roles: ["Senior Developer"],
     period: "March 2026 — Present",
     url: "https://rivaengine.com/",
     usedBy: [
